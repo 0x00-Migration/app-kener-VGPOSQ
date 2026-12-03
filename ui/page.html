@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kener 状态页</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="overall-dot"></span>
+        <span id="site-name">Kener 状态页</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab" data-view="status" role="tab" aria-selected="true">状态页</button>
+        <button type="button" class="tab" data-view="admin" role="tab" aria-selected="false">管理</button>
+      </nav>
+      <div class="who" id="who"></div>
+    </header>
+
+    <main>
+      <section id="view-status" class="view"></section>
+      <section id="view-admin" class="view" hidden></section>
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+    <script type="module">/*APP_JS*/</script>
+  </body>
+</html>
