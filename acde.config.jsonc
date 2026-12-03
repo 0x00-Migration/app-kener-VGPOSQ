@@ -5,7 +5,7 @@
   // and the built-in test endpoints come from that one fetch handler.
   // No TCP port is opened: acde hands every same-origin request to the backend.
   "type": "app",
-  "id": "kener-status",
+  "id": "kener",
   "label": "Kener 状态页",
   "icon": "dopame-chart",
   "entry": "/",
@@ -13,8 +13,14 @@
   "size": [1200, 820],
   "capabilities": {},
   "optional": [],
+  // services: desktop services the app uses (import 'acde:<name>').
   "services": [],
-  "requests": [],
+  // requests: the private requests this app accepts, so the desktop or another
+  // app (the Dopame supervisor included) can drive it:
+  //   show-status      bring the status page to the front
+  //   add-monitor      create a monitor: { name?, target? | url?, intervalSec? }
+  //   record-incident  create an incident: { title, message?, impact? }
+  "requests": ["show-status", "add-monitor", "record-incident"],
   "schemes": [],
   "backend": {
     "entry": "server.ts",

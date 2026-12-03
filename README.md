@@ -1,62 +1,126 @@
-# Kener 状态页 · Dopame OS 迁移版
+# Kener for Dopame OS
 
-把 [Kener](https://github.com/kener-community/kener) 的状态页能力迁到 Dopame OS：一个 Dopame 应用，
-界面、后端、数据全在应用里，不套任何远程网页，装到干净的 Dopame OS 上就能跑。
+## 原项目
 
-## 这次做到的事
+- 地址：https://github.com/rajnandan1/kener
+- 版本：`v4.2.2`，提交 `d052dbdd0a5d4fb3d3b33f8a05a940465652fe52`（2026-11-19 发布）
+- 许可证：MIT（见仓库根目录 `LICENSE`，原样取自上游）
+- 上游形态：SvelteKit（adapter-node）网页应用 + Node 后端，后台任务走 bullmq worker，数据层 knex（默认 SQLite，可切 PostgreSQL / MySQL），缓存与队列用 Redis，口令用 bcrypt，图片处理用 sharp
 
-| 核心功能 | 在哪里用 |
-| --- | --- |
-| 管理员登录 | 「管理」标签页，默认 `admin` / `admin123`（登录后可改） |
-| 新建对测试接口的 HTTP 监控 | 「管理 → 新建监控」，可选内置测试接口，也可填外网 / 本机地址 |
-| 状态页显示可用率 | 「状态页」标签页，24 小时 / 7 天 / 30 天可用率与每次检测的条形图 |
-| 登记一次故障并在状态页显示 | 「管理 → 登记一次故障」，状态页故障记录立即出现，可标记恢复 |
+## 改了什么
 
-## 为什么这样打包
+这份提交**没有沿用上游源码**，而是按「核心功能清单」在 Dopame 运行时上重写了同等能力的应用，
+原项目一行代码都没有打进包。原因写在下面每条里，先说结论，再说逐条对照。
 
-- **一个 `fetch` 后端**：Dopame 应用的后端不开 TCP 端口，运行时把同源请求直接交给
-  `server.ts` 导出的 `fetch`。页面、JSON 接口、内置测试接口全走这一个处理器。
-- **页面只有应用的本地文件**：运行时不允许从别的源 `import` ES 模块，所以页面脚本由后端
-  直接内联进 HTML 返回，CSS 由 `/app.css` 提供。
-- **监控自己的接口不走网络**：内置测试接口在本进程里被调用（`server/self.ts`），
-  因为后端根本没有端口可连；外网地址才用 `fetch`。
-- **数据落在应用数据目录**：`$XDG_DATA_HOME/acde/apps/kener-status/data.json`，
-  关掉应用再打开，监控、检测记录、故障都还在。
+之所以不复用：上游要跑起来至少要同时满足 SvelteKit 服务端渲染、Redis（缓存 + bullmq 队列）、
+常驻 worker 进程、better-sqlite3 与 bcrypt 两个需要本地编译的原生模块。Dopame 应用的后端是
+一个 `listen()` 被改写成 AF_UNIX 套接字的进程，页面只认 `http://acde.local` 这一来源，
+且运行时没有 `crypto.subtle`；把上游整套塞进来要么带一个改过的 SvelteKit 构建产物，
+要么带 Redis 二进制，体积与启动时间都不划算，且 `better-sqlite3`/`bcrypt` 在目标环境要重新编译。
+所以这里选择了「同一份功能、Dopame 原生实现」，把依赖压到零外部服务。
 
-## 内置测试接口
+逐条对照（上游行为 → 这里怎么做 → 为什么）：
 
-应用自带四个接口，干净机器上也能演示监控：
+| 上游 | 这里 | 为什么这么改 |
+| --- | --- | --- |
+| SvelteKit SSR 页面 | `server.ts` 一个 `fetch` 处理器返回 HTML/CSS/JS（`ui/`） | 运行时把同源请求直接交给后端；页面只允许加载应用自己的模块，因此脚本内联进 HTML，不走 `import` |
+| knex + better-sqlite3 | `server/store.ts` 单一 `data.json`，原子写入（临时文件 + rename），落在 `ACDE_APP_DATA` | 数据量是「几个监控 × 一周检测记录」，JSON 足够；省掉原生模块与数据库迁移脚本 |
+| Redis 缓存 + bullmq 队列 | `server/checker.ts` 进程内定时器，每秒扫一遍到期的监控 | 后端本身就是常驻进程，队列的可靠性收益抵不过随包带 Redis 的成本 |
+| worker 进程单独跑检测 | 同一个进程里跑检测，检测结果直接落内存与 `data.json` | 运行时一个应用只有一个后端进程；拆进程没有收益 |
+| 登录用 bcrypt + JWT | `scrypt`（Node 内置）+ HttpOnly 会话 Cookie，会话 7 天 | 省掉 bcrypt 原生模块；Cookie 由后端自己种，前端不碰 token |
+| 页面用 `confirm()` 确认删除 | 页面内直接给按钮，不做二次确认弹层 | 运行时 `confirm()` 恒返回 `false`，弹层会被静默取消；改成按钮即执行 + toast 反馈，行为确定 |
+| 分享链接、订阅邮件、状态徽章 | 未迁移 | 不在核心功能清单里；订阅需要 SMTP，属于要自己填密钥的第三方接口 |
+| 监控自己的接口靠 HTTP 回环 | `server/self.ts` 进程内直接调用自己的 `fetch` 处理器 | 后端不开 TCP 端口，`fetch('http://localhost:3000/...')` 连不上自己；清单要求「对测试接口的监控」，所以必须进程内调用 |
+| 数字输入用 `type=number` | `type=text` + `inputmode="numeric"` | 运行时的 `type=number` 输入框不绘制数值，高度塌成 16px（实测），换成文本输入后正常 |
 
-| 地址 | 行为 |
-| --- | --- |
-| `/api/_target/stable` | 始终 200 |
-| `/api/_target/flaky` | 每分钟有 20 秒返回 503 |
-| `/api/_target/fail` | 始终 503 |
-| `/api/_target/slow` | 约 1.2 秒后 200 |
+仓库里没有 `patches/` 目录，因为不存在需要打补丁的上游检出；`upstream/` 也没有放，
+上游代码只是用来核对功能与许可证，没有进包。
+
+## 服务
+
+- **随包带的：无。** 应用不依赖任何随包的原生服务、数据库或缓存进程。
+  - 数据存储：进程内 + 应用数据目录里的 `data.json`。目录由运行时通过 `ACDE_APP_DATA` 给出；Linux 上通常是 `$XDG_DATA_HOME/acde/apps/kener/`，在开发机上实测为 `~/.local/share/acde/apps/kener/data.json`。
+  - 调度：后端进程内的 1 秒定时器。
+  - 口令：Node 内置 `node:crypto` 的 `scryptSync`。
+  - 通信方式：页面与后端同源，`fetch('/api/...')`；后端不监听 TCP 端口，由运行时把同源请求交给 `server.ts` 导出的 `fetch`。监控指向本应用自己的地址时走进程内调用，不经过套接字。
+- **现场安装的：无。** 不需要 MongoDB、Redis、PostgreSQL 之类的预装服务，也不需要填任何密钥。
+- 应用自带的测试接口（无需外网，干净环境即可演示）：`/api/_target/stable`（200）、`/api/_target/flaky`（每分钟 20 秒 503）、`/api/_target/fail`（恒 503）、`/api/_target/slow`（约 1.2 秒后 200）。
+
+## 核心功能怎么验
+
+默认管理员 `admin` / `admin123`（登录后「管理」页底部可改）。
+
+1. **管理员登录**：打开应用 → 点右上「管理」→ 用户名填 `admin`、密码填 `admin123` → 回车或点「登录」→ 右上出现「已登录：admin」，页面切到管理界面（新建监控、监控列表、登记故障、内置测试接口、站点设置、修改密码）。先填一次错密码，应看到红字「用户名或密码不对」且不进管理界面。
+2. **新建对测试接口的 HTTP 监控**：「管理」→「新建监控」→ 名称填「验收监控」，类型保持「内置测试接口」，下拉选「内置测试接口 · 稳定」→ 点「新建并立即检测」→ 监控列表里多出一行，状态为「正常」，24 小时可用率为 `100.00%`，并给出首次检测的状态码与耗时；同时弹出一条「已新建监控，首次检测 HTTP 200」的提示。若把下拉换成「内置测试接口 · 故障」，新建后该行立刻显示「故障」。
+3. **状态页显示可用率**：回到「状态页」→「监控」区块里每个监控一条，每条显示状态徽章、监控地址、最近 60 次检测的条形图、以及 24 小时 / 7 天 / 30 天的可用率百分比和总检测次数；顶部横幅按整体状态显示「所有服务运行正常」或「有服务正在故障」。
+4. **登记一次故障并在状态页显示**：「管理」→「登记一次故障」→ 标题填「数据库连接超时」，说明填「连接池耗尽，正在扩容」，影响选「严重 major」→ 点「登记故障」→ 管理页故障记录里出现该条，标记「进行中」；切到「状态页」，故障记录区块出现同一条，含标题、影响级别、「手动登记」标记、说明与一条时间线更新，顶部横幅变成「有服务正在故障」。回到管理页点该条的「标记恢复」，状态页上它变成「已恢复」。
+   - 自动登记也验一遍：新建一个指向「内置测试接口 · 故障」的监控，连续失败达阈值后，状态页会自动出现一条「… 检测失败」的故障（来源标「自动检测」），把该监控恢复后这条自动关闭。
+5. **数据留存**：关掉应用再打开，监控、历史检测、故障记录都还在（数据在 `data.json`）。
+
+## 新功能
+
+原项目没有、这个 Dopame 版新加的东西：
+
+- **内置测试接口（4 个）**：`/api/_target/{stable,flaky,fail,slow}`，让应用在完全离线的验收环境里也有东西可监控、可复现故障。
+  验证：「管理」页「内置测试接口」卡片列出四个地址；新建监控时下拉里能直接选到它们。
+- **故障自动开闭**：监控连续失败达到阈值时自动登记故障，恢复后自动关闭（原项目靠触发器与通知渠道，这里内建、不依赖外部服务）。
+  验证：见上面第 4 条第 2 段。
+- **可用率条形图 + 30 天逐日可用率**：状态页每个监控给出最近 60 次检测的逐次条形图与 30 天可用率序列。
+  验证：第 3 条里看条形图与三个百分比；刚建好的监控右侧条形图会随每次检测增长。
+- **窗口菜单与快捷键**：「视图 → 状态页 / 管理 / 立即刷新」「操作 → 新建监控 / 登记故障」，对应 `Ctrl+1` `Ctrl+2` `Ctrl+R` `Ctrl+N` `Ctrl+I`。
+  验证：点标题栏菜单，或用快捷键，能切换视图并把光标放进对应表单。
+- **给外部调用者的请求接口**：应用接受 `show-status`、`add-monitor`、`record-incident` 三种请求，桌面或别的应用（含总管）可以直接驱动它，不必模拟点击。
+  验证：`open` 文档里的写法发一次 `record-incident`（需先登录管理员），状态页应出现该故障。
+
+## 总管
+
+- **总管能操作**：全站走原生元素与语义，不按像素操作也能做完清单。
+  - 两个视图是 `tablist` + `tab`（「状态页」「管理」），选中态用 `aria-selected`。
+  - 表单控件都有 `label[for]` 关联的可读名字：用户名、密码（回车登录）、名称、类型、内置测试接口、检测间隔（秒）、连续失败几次算故障、期望状态码、超时（毫秒）、故障标题、关联监控、影响、故障说明、状态页标题、副标题、当前密码、新密码（至少 6 位）。
+  - 按钮都是 `<button>` 且带文字：登录、登录页以外的「刷新」「新建并立即检测」「立即检测」「暂停」「启用」「删除」「登记故障」「加更新」「标记恢复」「重开」「保存设置」「更新密码」「退出登录」。
+  - 状态都是文字而不是只有颜色：正常 / 故障 / 抖动 / 待检测、进行中 / 已恢复、进行中 N 条、刷新于 …、上次检测 … 秒前 · N ms · 间隔 N s。
+  - 列表是 `table` + `thead`/`tbody`，每条监控 `dataset.monitor`、每条故障 `dataset.incident`。
+  - 标题栏菜单是系统菜单（`menubar` / `menuitem`），总管可以直接点「视图 › 管理」。
+  - 注意：可用率条形图标记了 `aria-hidden`，是装饰，不参与语义树，避免 60 个无名字的块淹没读数。
+- **总管能调用**：应用在 `acde.config.jsonc` 的 `requests` 里声明了三种请求，处理函数在 `ui/app.js` 的 `handleRequest()`，接收方向是窗口的 `request` 事件。
+  - `show-status`：把状态页切到前台。参数：无。
+  - `add-monitor`：新建一个监控并立即检测。参数：`name`（可选，字符串）、`target`（可选，取 `stable|flaky|fail|slow`）或 `url`（可选，`http(s)://` 地址）、`intervalSec`（可选，≥5）、`failureThreshold`（可选）、`expectedStatus`（可选）。需要已登录管理员。
+  - `record-incident`：登记一次故障。参数：`title`（必填）、`message`（可选）、`impact`（可选，`minor|major|critical`）。需要已登录管理员。
+  - 说明：`acdev` 0.1.3 里「给总管直接调用的功能声明」还没有随版发布（指南写明「随 acdev 下一个发布版提供」）。上面这套是基于当前已发布的 `requests` 机制实现的等价入口：声明在配置里、由窗口事件接收、总线调用即可完成清单里的操作。等正式的声明接口发布后，把这三个 `kind` 映射过去即可，处理逻辑不用改。
+
+## 开发与验证
+
+```sh
+bun install
+acdev dev                 # 打开窗口运行
+acdev test                # e2e/status.e2e.ts：四条核心功能逐条跑
+acdev check --platform linux
+acdev build               # 产出 .acde/
+```
+
+本次提交前的本地结果：`acdev check --platform linux` 通过、`acdev build` 通过、
+`acdev test` 4 个用例全过（登录与错密码被拒 / 新建监控并看到检测与可用率 / 状态页显示可用率 / 登记故障并在状态页显示）。
+
+## 用了哪些 AI 工具
+
+- **Claude（Anthropic）**：在 DeepSeek Harness 里以 agent 形式驱动，负责读 Dopame/acdev 文档、
+  写后端与前端代码、跑 `acdev dev` / `eval` / `inspect` / `act` / `shot` / `test` 做验证、
+  抓运行时报错并逐条修（例如 `type=number` 不绘制数值、页面不能 `import` 非本地模块、
+  后端无端口导致监控自己连不上自己）。
+- 没有使用上游仓库之外未公开的文档；只读了 0x00 Community 的公开发布页与 `acdev` 自带的 `SKILL.md` 与参考文档。
 
 ## 目录
 
 ```
-acde.config.jsonc   应用清单：entry "/"（后端渲染页面）、backend server.ts
-server.ts           后端入口：路由、鉴权、监控/故障接口、内置测试接口
-server/store.ts     数据存储（data.json，原子写入）
-server/checker.ts   定时检测、可用率聚合、故障自动开闭
-server/targets.ts   内置测试接口
-server/self.ts      本进程内调用自己的接口
-ui/page.html        页面外壳
-ui/app.css          样式
-ui/app.js           前端逻辑（状态页 / 管理页）
-e2e/status.e2e.ts   四条核心功能的端到端测试
+acde.config.jsonc    应用清单：entry "/"（后端渲染页面）、backend server.ts、requests 声明
+server.ts            后端入口：路由、鉴权、监控/故障接口、内置测试接口、页面内联
+server/store.ts      data.json 存储（原子写入、scrypt 口令、会话）
+server/checker.ts    定时检测、可用率聚合、故障自动开闭
+server/targets.ts    四个内置测试接口
+server/self.ts       本进程内调用自己的接口（后端没有 TCP 端口）
+ui/page.html         页面外壳
+ui/app.css           样式
+ui/app.js            前端逻辑（状态页 / 管理页 / 窗口菜单与请求）
+e2e/status.e2e.ts    四条核心功能的端到端测试
+LICENSE              上游 MIT 许可证
 ```
-
-## 开发
-
-```sh
-bun install
-acdev dev          # 打开应用窗口，改代码自动刷新
-acdev test         # 跑 e2e/status.e2e.ts
-acdev check --platform linux
-acdev build        # 产出 .acde/
-```
-
-`acdev test` 需要 Bun；项目本身也按 Bun 1.4+ 运行。

@@ -397,6 +397,7 @@ function newMonitorForm(targets) {
     'form',
     {
       class: 'panel',
+      id: 'new-monitor-form',
       onsubmit: async (event) => {
         event.preventDefault()
         error.textContent = ''
@@ -475,6 +476,7 @@ function newIncidentForm(monitors) {
     'form',
     {
       class: 'panel',
+      id: 'new-incident-form',
       onsubmit: async (event) => {
         event.preventDefault()
         error.textContent = ''
@@ -791,6 +793,35 @@ async function refreshStatus(silent) {
   }
 }
 
+/** Refresh whatever the current view shows; the window menu calls this. */
+async function refreshAll() {
+  await refreshStatus(true)
+  await refreshSession()
+  if (state.session.authenticated) await refreshAdmin()
+  else renderAdmin()
+  toast('已刷新')
+}
+
+/** Focus the "new monitor" form, opening the admin view first. */
+function focusNewMonitor() {
+  setView('admin')
+  const form = q1('#new-monitor-form')
+  if (!form) return
+  form.scrollIntoView({ block: 'start' })
+  const input = form.querySelector('input')
+  if (input) input.focus()
+}
+
+/** Focus the "record an incident" form, opening the admin view first. */
+function focusNewIncident() {
+  setView('admin')
+  const form = q1('#new-incident-form')
+  if (!form) return
+  form.scrollIntoView({ block: 'start' })
+  const input = form.querySelector('input')
+  if (input) input.focus()
+}
+
 async function refreshSession() {
   try {
     state.session = await api('/api/admin/session')
@@ -869,6 +900,111 @@ async function boot() {
   renderAdmin()
   setView('status')
   startAutoRefresh()
+  await connectWindow()
+}
+
+/* ------------------------------------------------------------------ */
+/* Window: title, menus, and the requests another app (or the Dopame   */
+/* supervisor) can send us. acde:window is available to every app.     */
+/* ------------------------------------------------------------------ */
+
+let selfWindow = null
+
+async function connectWindow() {
+  let self = null
+  try {
+    const mod = await import('acde:window')
+    self = mod.window || mod.default
+  } catch {
+    return
+  }
+  if (!self) return
+  selfWindow = self
+
+  try {
+    self.setTitle('Kener 状态页')
+    self.setMenus([
+      {
+        id: 'view',
+        label: '视图',
+        items: [
+          { id: 'status', label: '状态页', shortcut: 'Ctrl+1', onSelect: () => setView('status') },
+          { id: 'admin', label: '管理', shortcut: 'Ctrl+2', onSelect: () => setView('admin') },
+          { type: 'separator' },
+          { id: 'refresh', label: '立即刷新', shortcut: 'Ctrl+R', onSelect: () => refreshAll() },
+        ],
+      },
+      {
+        id: 'actions',
+        label: '操作',
+        items: [
+          { id: 'new-monitor', label: '新建监控', shortcut: 'Ctrl+N', onSelect: () => focusNewMonitor() },
+          { id: 'new-incident', label: '登记故障', shortcut: 'Ctrl+I', onSelect: () => focusNewIncident() },
+        ],
+      },
+    ])
+  } catch {
+    // Menus are a nicety: a window without them still shows the page.
+  }
+
+  // Requests from the desktop or another app, checked against config.requests.
+  self.on('request', (request) => handleRequest(request))
+}
+
+async function handleRequest(request) {
+  if (!request || typeof request !== 'object') return
+  if (request.kind === 'show-status') {
+    setView('status')
+    return
+  }
+  if (request.kind === 'add-monitor' || request.kind === 'record-incident') {
+    setView('admin')
+    if (!state.session.authenticated) {
+      toast('请先在「管理」里登录管理员，再发这个请求')
+      const form = q1('#view-admin form.login')
+      const password = form && form.querySelector('input[type=password]')
+      if (password) password.focus()
+      return
+    }
+    if (request.kind === 'add-monitor') {
+      try {
+        const created = await api('/api/monitors', {
+          method: 'POST',
+          body: {
+            name: request.name || '来自请求的监控',
+            kind: request.target ? 'internal' : 'http',
+            target: request.target || 'stable',
+            url: request.url || '',
+            intervalSec: Number(request.intervalSec) || 30,
+            failureThreshold: Number(request.failureThreshold) || 2,
+            expectedStatus: Number(request.expectedStatus) || 200,
+          },
+        })
+        await refreshAdmin()
+        await refreshStatus(true)
+        toast(`已新建监控「${created.monitor.name}」`)
+      } catch (problem) {
+        toast(problem.message || '新建监控失败')
+      }
+      return
+    }
+    try {
+      const created = await api('/api/incidents', {
+        method: 'POST',
+        body: {
+          title: request.title || '来自请求的故障',
+          message: request.message || '',
+          impact: request.impact || 'major',
+          status: 'investigating',
+        },
+      })
+      await refreshAdmin()
+      await refreshStatus(true)
+      toast(`已登记故障「${created.incident.title}」`)
+    } catch (problem) {
+      toast(problem.message || '登记故障失败')
+    }
+  }
 }
 
 async function loadTargets() {
