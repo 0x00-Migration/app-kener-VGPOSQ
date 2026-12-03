@@ -374,10 +374,12 @@ function newMonitorForm(targets) {
     targets.map((entry) => el('option', { value: entry.id, text: `${entry.label} · ${entry.path}` })),
   )
   const url = el('input', { placeholder: 'https://example.com/health 或 http://127.0.0.1:3000/api/ping' })
-  const interval = el('input', { type: 'number', min: '5', max: '3600', value: '30' })
-  const threshold = el('input', { type: 'number', min: '1', max: '10', value: '2' })
-  const expected = el('input', { type: 'number', min: '100', max: '599', value: '200' })
-  const timeout = el('input', { type: 'number', min: '1000', max: '60000', step: '500', value: '8000' })
+  // type=text with inputmode: the runtime's number input does not paint its value
+  // and collapses to a 16px row, so numbers are plain text fields here.
+  const interval = el('input', { type: 'text', inputmode: 'numeric', value: '30', placeholder: '30' })
+  const threshold = el('input', { type: 'text', inputmode: 'numeric', value: '2', placeholder: '2' })
+  const expected = el('input', { type: 'text', inputmode: 'numeric', value: '200', placeholder: '200' })
+  const timeout = el('input', { type: 'text', inputmode: 'numeric', value: '8000', placeholder: '8000' })
   const error = el('p', { class: 'error' })
 
   const internalFields = field('内置测试接口', target)
@@ -800,14 +802,9 @@ async function refreshSession() {
 
 async function refreshAdmin() {
   if (!state.session.authenticated) {
-    // The target list is what fills the "built-in test endpoint" picker; load it
-    // before the login form so the form is usable the moment it appears.
-    if (!state.targets.length) {
-      try {
-        const targets = await api('/api/admin/targets').catch(() => null)
-        if (targets && targets.targets) state.targets = targets.targets
-      } catch {}
-    }
+    // The target list is what fills the "built-in test endpoint" picker, so the
+    // form is usable the moment it appears.
+    if (!state.targets.length) await loadTargets()
     renderAdmin()
     return
   }
@@ -867,9 +864,21 @@ async function boot() {
   for (const tab of qa('.tab')) tab.addEventListener('click', () => setView(tab.dataset.view))
   await refreshSession()
   await refreshStatus(true)
+  // The picker of built-in endpoints needs the list before the admin view opens.
+  await loadTargets()
   renderAdmin()
   setView('status')
   startAutoRefresh()
+}
+
+async function loadTargets() {
+  try {
+    const data = await api('/api/admin/targets')
+    state.targets = (data && data.targets) || []
+  } catch {
+    state.targets = []
+  }
+  return state.targets
 }
 
 boot()
