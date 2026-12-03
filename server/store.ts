@@ -117,6 +117,10 @@ export function db() {
           if (!monitor.target) monitor.target = target
         }
         if (!monitor.kind) monitor.kind = 'http'
+        // `checking` is a lock that only means something inside the running
+        // process. If the app was closed in the middle of a check it stays true
+        // in the file, which would keep that monitor from ever checking again.
+        monitor.checking = false
       }
       loaded = parsed
     }
@@ -151,7 +155,9 @@ export function save(immediate = false) {
 function flush() {
   try {
     fs.mkdirSync(dataDir, { recursive: true })
-    fs.writeFileSync(tmpFile, JSON.stringify(db()))
+    // `checking` is a per-process lock; it must never reach the file.
+    const body = JSON.stringify(db(), (key, value) => (key === 'checking' ? undefined : value))
+    fs.writeFileSync(tmpFile, body)
     fs.renameSync(tmpFile, dataFile)
   } catch (error) {
     console.error('[store] could not write data.json:', error && error.message)

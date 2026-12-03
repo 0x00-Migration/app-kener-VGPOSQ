@@ -125,6 +125,20 @@ function renderBars(bars) {
   )
 }
 
+function renderDaily(daily) {
+  const days = Array.isArray(daily) ? daily : []
+  if (!days.length) return null
+  return el(
+    'div',
+    { class: 'daily', 'aria-hidden': 'true' },
+    days.map((day) => {
+      const level = day.percent == null ? 'none' : day.percent >= 100 ? 'full' : day.percent > 0 ? 'part' : 'zero'
+      const label = day.percent == null ? '无检测' : day.percent.toFixed(1) + '%'
+      return el('span', { class: 'day ' + level, title: `${day.date} · ${label} · ${day.total} 次检测` })
+    }),
+  )
+}
+
 function monitorCard(monitor) {
   const uptime = monitor.uptime || {}
   return el(
@@ -156,6 +170,7 @@ function monitorCard(monitor) {
       el('span', {}, '30 天 ', el('b', { text: percent(uptime.d30 && uptime.d30.percent) })),
       el('span', { class: 'hint', text: `共 ${(uptime.d30 && uptime.d30.total) || 0} 次检测` }),
     ),
+    renderDaily(monitor.daily),
     monitor.lastError ? el('div', { class: 'meta', text: '最近错误：' + monitor.lastError }) : null,
   )
 }
